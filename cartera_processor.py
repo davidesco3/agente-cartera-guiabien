@@ -628,18 +628,12 @@ class CarteraPipeline:
 
         # =========================================================================
         # PASO 1: Separar Devoluciones
-        # Filtra filas donde Operación == 'Devolución' -> df_devoluciones
-        # df_base: exclusivamente donde Operación == 'Cobro'
+        # Filtra filas donde Operación contenga 'devoluci' o saldo a pagar < 0 -> df_devoluciones
+        # df_base: exclusivamente todo lo que NO sea devolución (Cobro, Póliza Nueva, Renovación, etc.)
         # =========================================================================
-        mask_devolucion = operacion_series.str.contains("devoluci", na=False)
+        mask_devolucion = operacion_series.str.contains("devoluci", na=False) | (saldo_num < 0)
         df_devoluciones = df_actual[mask_devolucion].copy()
-
-        mask_cobro = operacion_series.str.contains("cobro", na=False)
-        # Si por alguna razón ninguna fila dice 'cobro', tomamos todo lo que no sea devolución para no vaciar por error
-        if not mask_cobro.any() and not df_actual.empty:
-            df_base = df_actual[~mask_devolucion].copy()
-        else:
-            df_base = df_actual[mask_cobro].copy()
+        df_base = df_actual[~mask_devolucion].copy()
 
         total_actual_cargadas = len(df_actual)
         total_devoluciones = len(df_devoluciones)

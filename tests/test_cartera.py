@@ -66,6 +66,7 @@ def test_pipeline_complete_flow():
                     "POL-06": "Asesor_NB",
                     "POL-07": "Asesor_NG",
                     "POL-MENSUAL-ALTO": "Asesor_ES",
+                    "POL-NUEVA-ELITE": "Asesor_NG",
                 }, "Mock Asesores", "OK"
 
         pipeline = CarteraPipeline(
@@ -260,6 +261,31 @@ def test_pipeline_complete_flow():
                 "Solución": "Autos",
                 "Resp.Cobro": "",
             },
+            # 10: Póliza Nueva de Cliente Élite con Saldo > 3M -> DEBE estar en Alto Impacto!
+            {
+                "Nº ident.fis.1": "222222",  # En elite_set
+                "Póliza": "POL-NUEVA-ELITE",
+                "Operación": "Póliza Nueva",
+                "Medio Pago": "Otros Medios",
+                "Dias Cartera": "41",
+                "Saldo a pagar": "9953265",
+                "Perioricidad": "Anual",
+                "Nombre Tomador": "Cliente Poliza Nueva Elite",
+                "Solución": "Automoviles",
+                "Resp.Cobro": "",
+            },
+            # 11: Devolución con Operación vacía pero Saldo negativo -> DEBE ir a Devoluciones!
+            {
+                "Nº ident.fis.1": "100099",
+                "Póliza": "POL-DEV-NEG",
+                "Operación": "",
+                "Medio Pago": "Otros Medios",
+                "Dias Cartera": "20",
+                "Saldo a pagar": "-150000",
+                "Nombre Tomador": "Cliente Saldo Negativo",
+                "Solución": "Autos",
+                "Resp.Cobro": "",
+            },
         ]
         df_actual = pd.DataFrame(data_actual)
 
@@ -282,8 +308,9 @@ def test_pipeline_complete_flow():
         dfs = result["dfs"]
 
         # Verificaciones
-        assert len(dfs["Devoluciones"]) == 1
-        assert dfs["Devoluciones"].iloc[0]["Póliza"] == "POL-01"
+        assert len(dfs["Devoluciones"]) == 2
+        polizas_devoluciones = set(dfs["Devoluciones"]["Póliza"])
+        assert polizas_devoluciones == {"POL-01", "POL-DEV-NEG"}
 
         # Débitos fallidos (POL-03 y POL-04, POL-05-EXITO EXCLUIDO!)
         assert len(dfs["Débitos fallidos"]) == 2
@@ -300,13 +327,13 @@ def test_pipeline_complete_flow():
         assert "Hola David," in msg_04
         assert "motivos no especificados" in msg_04
 
-        # Alto Impacto (POL-05: Élite, POL-06: Saldo > 3M, POL-07: Días >= 45, POL-MENSUAL-ALTO: Mensual > 1M y Días >= 20, POL-AI-DEBITO: Débito Fallido > 3M)
+        # Alto Impacto (POL-05: Élite, POL-06: Saldo > 3M, POL-07: Días >= 45, POL-MENSUAL-ALTO: Mensual > 1M y Días >= 20, POL-AI-DEBITO: Débito Fallido > 3M, POL-NUEVA-ELITE: Póliza Nueva Élite y Saldo > 3M)
         # POL-NEGATIVO (-5) y POL-MORA-CERO (0) NO DEBEN estar en Alto Impacto por mora no positiva!
         # POL-ANUAL-MEDIO (1.5M anual) NO debe estar en Alto Impacto por no ser mensual ni > 3M.
         # POL-MENSUAL-BAJA-MORA (1.5M mensual pero 8 días mora < 20) NO debe estar en Alto Impacto!
-        assert len(dfs["Alto impacto"]) == 5
+        assert len(dfs["Alto impacto"]) == 6
         polizas_impacto = set(dfs["Alto impacto"]["Póliza"])
-        assert polizas_impacto == {"POL-05", "POL-06", "POL-07", "POL-MENSUAL-ALTO", "POL-AI-DEBITO"}
+        assert polizas_impacto == {"POL-05", "POL-06", "POL-07", "POL-MENSUAL-ALTO", "POL-AI-DEBITO", "POL-NUEVA-ELITE"}
         assert "POL-NEGATIVO" not in polizas_impacto
         assert "POL-MORA-CERO" not in polizas_impacto
         assert "POL-ANUAL-MEDIO" not in polizas_impacto
@@ -315,6 +342,10 @@ def test_pipeline_complete_flow():
         # Motivo de Alto Impacto descriptivo
         motivo_mensual = dfs["Alto impacto"].loc[dfs["Alto impacto"]["Póliza"] == "POL-MENSUAL-ALTO", "Motivo_Alto_Impacto"].iloc[0]
         assert "Mensual con saldo > $1.000.000 y mora >= 20 días" in motivo_mensual
+
+        motivo_nueva_elite = dfs["Alto impacto"].loc[dfs["Alto impacto"]["Póliza"] == "POL-NUEVA-ELITE", "Motivo_Alto_Impacto"].iloc[0]
+        assert "Cliente Élite" in motivo_nueva_elite
+        assert "Saldo > $3.000.000" in motivo_nueva_elite
 
         # REGLA CRÍTICA: Mensaje_Contacto SOLO para los que tienen débito fallido
         msg_mensual = dfs["Alto impacto"].loc[dfs["Alto impacto"]["Póliza"] == "POL-MENSUAL-ALTO", "Mensaje_Contacto"].iloc[0]

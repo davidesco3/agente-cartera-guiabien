@@ -47,8 +47,8 @@ Agente de cartera/
 1. **Normalización Rigurosa**:
    - Conversión obligatoria de `Nº ident.fis.1` y `Póliza` a texto limpio (eliminando `.0` de floats, espacios y caracteres especiales) para garantizar cruces 100% confiables.
 2. **Paso 1: Separar Devoluciones**:
-   - `Operación == "Devolución"` se aísla en la hoja `Devoluciones`.
-   - Únicamente los registros con `Operación == "Cobro"` continúan al flujo principal (`df_base`).
+   - Se aíslan en la hoja `Devoluciones` únicamente los registros con `Operación` que contenga `"Devolución"` o con saldo a pagar negativo.
+   - Todos los demás registros (Cobros regulares, Pólizas Nuevas, Renovaciones, etc.) continúan al flujo principal (`df_base`).
 3. **Paso 2: Exclusión de Débitos Prematuros**:
    - `Medio Pago == "Débito"` y `Dias Cartera <= 16` son retirados del análisis (cobros en curso regular de ciclo bancario).
 4. **Paso 3: Débitos Fallidos**:
