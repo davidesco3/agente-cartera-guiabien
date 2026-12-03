@@ -14,15 +14,13 @@ from config import (
 def export_cartera_to_excel(
     dfs: Dict[str, pd.DataFrame],
     resumen_comerciales: Optional[pd.DataFrame] = None,
-    dfs_comerciales: Optional[Dict[str, pd.DataFrame]] = None,
 ) -> bytes:
     """
     Exporta el informe completo de cartera a un archivo Excel profesional utilizando XlsxWriter.
     Incluye:
     1. Hoja ejecutiva 'Resumen Comerciales' con totales y orientación a la acción.
-    2. Las 5 hojas estándar depuradas (Base depurada, Alto impacto, Débitos fallidos, Devoluciones, Revisar cancelación).
-    3. Hojas individuales por cada comercial con casos de Alto Impacto ('AI - {Comercial}').
-    4. Formato condicional y nativo de resaltado rojo claro (#FFC7CE) en filas de 'No contactar'.
+    2. Las 5 hojas estándar depuradas (Base depurada, Devoluciones, Débitos fallidos, Alto impacto, Revisar cancelación) con filtros automáticos activos.
+    3. Formato condicional y nativo de resaltado rojo claro (#FFC7CE) en filas de 'No contactar'.
     """
     output = io.BytesIO()
 
@@ -104,6 +102,18 @@ def export_cartera_to_excel(
             "align": "right",
         })
 
+        total_row_integer = workbook.add_format({
+            "bold": True,
+            "font_name": "Segoe UI",
+            "font_size": 10,
+            "bg_color": "#F1F5F9",
+            "valign": "vcenter",
+            "border": 1,
+            "border_color": "#94A3B8",
+            "num_format": "#,##0",
+            "align": "right",
+        })
+
         total_row_label = workbook.add_format({
             "bold": True,
             "font_name": "Segoe UI",
@@ -159,7 +169,7 @@ def export_cartera_to_excel(
             if "Casos Alto Impacto" in cols_resumen:
                 idx_ai = cols_resumen.index("Casos Alto Impacto")
                 sum_ai = resumen_comerciales["Casos Alto Impacto"].sum()
-                ws_resumen.write(tot_row, idx_ai, int(sum_ai), total_row_currency)
+                ws_resumen.write(tot_row, idx_ai, int(sum_ai), total_row_integer)
             if "Saldo Alto Impacto ($)" in cols_resumen:
                 idx_sai = cols_resumen.index("Saldo Alto Impacto ($)")
                 sum_sai = resumen_comerciales["Saldo Alto Impacto ($)"].sum()
@@ -176,14 +186,9 @@ def export_cartera_to_excel(
                 ws_resumen.set_column(c_idx, c_idx, max_len + 3)
 
         # =====================================================================
-        # 2. HOJAS ESTÁNDAR Y HOJAS INDIVIDUALES POR COMERCIAL
+        # 2. HOJAS ESTÁNDAR DEPURADAS
         # =====================================================================
-        all_sheets_to_write = dict(dfs)
-        if dfs_comerciales:
-            for s_name, df_c in dfs_comerciales.items():
-                all_sheets_to_write[s_name] = df_c
-
-        for sheet_name, df in all_sheets_to_write.items():
+        for sheet_name, df in dfs.items():
             worksheet = workbook.add_worksheet(sheet_name)
             writer.sheets[sheet_name] = worksheet
             worksheet.freeze_panes(1, 0)
@@ -223,6 +228,9 @@ def export_cartera_to_excel(
                         max_len = max(max_len, max_data_len)
                 col_width = min(max(max_len + 3, 12), 48)
                 worksheet.set_column(col_idx, col_idx, col_width)
+
+            if num_rows > 0 and num_cols > 0:
+                worksheet.autofilter(0, 0, num_rows, num_cols - 1)
 
             # Regla Condicional Dinámica en Excel para persistencia ante ediciones
             if num_rows > 0 and nc_col_idx != -1:

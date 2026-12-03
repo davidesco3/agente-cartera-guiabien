@@ -67,6 +67,7 @@ def test_pipeline_complete_flow():
                     "POL-07": "Asesor_NG",
                     "POL-MENSUAL-ALTO": "Asesor_ES",
                     "POL-NUEVA-ELITE": "Asesor_NG",
+                    "POL-99": "Asesor_Cancel",
                 }, "Mock Asesores", "OK"
 
         pipeline = CarteraPipeline(
@@ -374,41 +375,47 @@ def test_pipeline_complete_flow():
         assert dfs["Alto impacto"].loc[dfs["Alto impacto"]["Póliza"] == "POL-05", "Estado_Contacto"].iloc[0] == "No contactar"
         assert dfs["Revisar cancelación"].loc[dfs["Revisar cancelación"]["Póliza"] == "POL-99", "Estado_Contacto"].iloc[0] == "No contactar"
 
-        # Validación de Asesor Principal en las hojas
+        # Validación de Asesor Principal en todas las hojas operativas (incluyendo Débitos fallidos y Revisar cancelación)
         assert "Asesor principal" in dfs["Alto impacto"].columns
         assert "Asesor principal" in dfs["Base depurada"].columns
+        assert "Asesor principal" in dfs["Débitos fallidos"].columns
+        assert "Asesor principal" in dfs["Revisar cancelación"].columns
         assert dfs["Alto impacto"].loc[dfs["Alto impacto"]["Póliza"] == "POL-05", "Asesor principal"].iloc[0] == "Asesor_NG"
         assert dfs["Alto impacto"].loc[dfs["Alto impacto"]["Póliza"] == "POL-06", "Asesor principal"].iloc[0] == "Asesor_NB"
+        assert dfs["Revisar cancelación"].loc[dfs["Revisar cancelación"]["Póliza"] == "POL-99", "Asesor principal"].iloc[0] == "Asesor_Cancel"
 
-        # Validación de Resumen Comerciales y Hojas por Comercial
+        # Validación de Resumen Comerciales (sin hojas individuales AI - Comercial)
         df_res_com = result["resumen_comerciales"]
         assert not df_res_com.empty
         assert "Comercial" in df_res_com.columns
         assert "Total Cartera ($)" in df_res_com.columns
         assert "Foco de Acción Sugerido" in df_res_com.columns
+        assert "dfs_comerciales" not in result
 
-        dfs_com = result["dfs_comerciales"]
-        assert "AI - Asesor_NG" in dfs_com
-        assert "AI - Asesor_NB" in dfs_com
-
-        # Probar exportación a Excel con Resumen y Hojas por Asesor
+        # Probar exportación a Excel sin hojas por asesor y con autofiltro activo
         excel_bytes = export_cartera_to_excel(
             dfs,
             resumen_comerciales=df_res_com,
-            dfs_comerciales=dfs_com,
         )
         assert len(excel_bytes) > 0
 
         excel_file = pd.ExcelFile(io.BytesIO(excel_bytes))
         sheet_names = set(excel_file.sheet_names)
-        assert "Resumen Comerciales" in sheet_names
-        assert "Base depurada" in sheet_names
-        assert "Alto impacto" in sheet_names
-        assert "Débitos fallidos" in sheet_names
-        assert "Devoluciones" in sheet_names
-        assert "Revisar cancelación" in sheet_names
-        assert "AI - Asesor_NG" in sheet_names
-        assert "AI - Asesor_NB" in sheet_names
+        expected_sheets = {
+            "Resumen Comerciales",
+            "Base depurada",
+            "Alto impacto",
+            "Débitos fallidos",
+            "Devoluciones",
+            "Revisar cancelación",
+        }
+        assert sheet_names == expected_sheets
+        assert not any(name.startswith("AI - ") for name in sheet_names)
+
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(excel_bytes))
+        for s_name in ("Base depurada", "Alto impacto", "Débitos fallidos", "Devoluciones", "Revisar cancelación"):
+            assert wb[s_name].auto_filter.ref is not None
         print("[PASS] test_pipeline_complete_flow passed")
 
 

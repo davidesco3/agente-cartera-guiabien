@@ -713,13 +713,12 @@ if "resultados_cartera" in st.session_state:
     # ==============================================================================
     st.markdown("### 📥 Descarga de Archivo Depurado")
     resumen_com = res.get("resumen_comerciales", pd.DataFrame())
-    dfs_com = res.get("dfs_comerciales", {})
-    excel_bytes = export_cartera_to_excel(dfs, resumen_comerciales=resumen_com, dfs_comerciales=dfs_com)
+    excel_bytes = export_cartera_to_excel(dfs, resumen_comerciales=resumen_com)
 
     col_btn_1, col_btn_2 = st.columns([2, 1])
     with col_btn_1:
         st.download_button(
-            label="📊 Descargar Cartera Depurada (.xlsx con Resumen y Hojas por Comercial)",
+            label="📊 Descargar Cartera Depurada (.xlsx)",
             data=excel_bytes,
             file_name="Cartera_Depurada_GuiaBien.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -729,7 +728,7 @@ if "resultados_cartera" in st.session_state:
         st.markdown(
             """
             <div style="font-size:12px; color:#475569; padding-top:6px;">
-                Incluye hoja <strong>Resumen Comerciales</strong>, hojas independientes de Alto Impacto por comercial (<code>AI - Comercial</code>) y resaltado condicional (#FFC7CE) en <code>No contactar</code>.
+                Incluye hoja <strong>Resumen Comerciales</strong>, las 5 hojas operativas con filtros activos y columna <code>Asesor principal</code>, y resaltado condicional (#FFC7CE) en <code>No contactar</code>.
             </div>
             """,
             unsafe_allow_html=True,
@@ -771,18 +770,6 @@ if "resultados_cartera" in st.session_state:
                     "Foco de Acción Sugerido": st.column_config.TextColumn("Foco de Acción para Cobro"),
                 },
             )
-
-            if dfs_com:
-                st.markdown("##### 🎯 Explorar Casos de Alto Impacto por Comercial")
-                opciones_com = list(dfs_com.keys())
-                sel_hoja_com = st.selectbox(
-                    "Selecciona un comercial para ver sus pólizas prioritarias:",
-                    opciones_com,
-                    key="sel_comercial_ai",
-                )
-                if sel_hoja_com and sel_hoja_com in dfs_com:
-                    df_sub = dfs_com[sel_hoja_com]
-                    st.dataframe(df_sub, use_container_width=True, height=280)
         else:
             st.info("No se generó resumen de comerciales.")
 

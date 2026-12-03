@@ -596,10 +596,14 @@ class CarteraPipeline:
                 return asesores_map[cp_no_zero]
             return "Por Asignar"
 
-        if col_pol_actual in df_actual.columns:
-            df_actual["Asesor principal"] = df_actual[col_pol_actual].apply(_get_asesor)
-        else:
-            df_actual["Asesor principal"] = "Por Asignar"
+        def _assign_asesor(df: pd.DataFrame, col_pol: str) -> None:
+            if col_pol in df.columns:
+                df["Asesor principal"] = df[col_pol].apply(_get_asesor)
+            else:
+                df["Asesor principal"] = "Por Asignar"
+
+        _assign_asesor(df_actual, col_pol_actual)
+        _assign_asesor(df_anterior, col_pol_ant)
 
         # Columnas operativas
         col_operacion = find_column_name(df_actual, "Operación", ["Operacion", "Tipo Operacion", "Tipo operacion"])
@@ -821,7 +825,7 @@ class CarteraPipeline:
             df.drop(columns=["_clean_id", "_clean_poliza"], errors="ignore", inplace=True)
 
         # =========================================================================
-        # PASO 7: Construcción del Resumen Ejecutivo por Comercial y Hojas por Asesor
+        # PASO 7: Construcción del Resumen Ejecutivo por Comercial
         # =========================================================================
         df_cobros_todos = df_actual[~mask_devolucion].copy() if not df_actual.empty else pd.DataFrame()
         resumen_rows = []
@@ -870,15 +874,6 @@ class CarteraPipeline:
         if not df_resumen_comerciales.empty:
             df_resumen_comerciales.sort_values(by="Total Cartera ($)", ascending=False, inplace=True)
 
-        # Generar hojas individuales por comercial para Alto Impacto
-        dfs_por_comercial = {}
-        if not df_alto_impacto.empty and "Asesor principal" in df_alto_impacto.columns:
-            for asesor in sorted(df_alto_impacto["Asesor principal"].unique()):
-                sub_df = df_alto_impacto[df_alto_impacto["Asesor principal"] == asesor].copy()
-                clean_name = re.sub(r'[\\/*?:\[\]]', '_', str(asesor))
-                sheet_title = f"AI - {clean_name}"[:31]
-                dfs_por_comercial[sheet_title] = sub_df
-
         return {
             "dfs": {
                 "Base depurada": all_dfs["base"],
@@ -888,7 +883,6 @@ class CarteraPipeline:
                 "Revisar cancelación": all_dfs["revisar_cancelacion"],
             },
             "resumen_comerciales": df_resumen_comerciales,
-            "dfs_comerciales": dfs_por_comercial,
             "asesores_info": {
                 "fuente": fuente_asesores,
                 "estado": status_asesores,
