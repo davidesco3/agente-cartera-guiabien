@@ -24,6 +24,10 @@ from cartera_processor import (
 )
 from excel_exporter import export_cartera_to_excel
 from file_auditor import FileAuditor
+from otras_aseguradoras import (
+    OTRAS_ASEGURADORAS_SHEET,
+    read_and_process_otras_aseguradoras,
+)
 
 # ==============================================================================
 # CONFIGURACIÓN DE PÁGINA STREAMLIT
@@ -502,6 +506,20 @@ with tabs_upload[1]:
         else:
             st.warning("Por favor sube al menos 2 o 3 archivos para que el clasificador automático pueda discernir entre ellos.")
 
+st.markdown("#### 🏢 Informes de Otras Aseguradoras (Opcional)")
+st.caption(
+    "Arrastra aquí en un solo campo todos los informes de cartera de otras aseguradoras o financiadoras "
+    "(HDI, Allianz, SBS, Finesa, etc.). Se homologarán en una hoja aparte llamada **Otras aseguradoras**, "
+    "organizada por días de cartera."
+)
+files_otras_aseguradoras = st.file_uploader(
+    "Arrastra aquí los informes de otras aseguradoras (opcional)",
+    type=["xlsx", "xls", "csv"],
+    accept_multiple_files=True,
+    key="otras_aseguradoras_uploader",
+    label_visibility="collapsed",
+)
+
 
 # ==============================================================================
 # AUDITORÍA DE PRE-VUELO (BLINDAJE DE INTEGRIDAD)
@@ -574,6 +592,12 @@ if file_actual is not None:
     except Exception as e:
         st.error(f"Error al auditar los archivos cargados: {str(e)}")
         can_proceed_processing = False
+elif files_otras_aseguradoras:
+    st.info(
+        f"ℹ️ **Modo solo Otras Aseguradoras:** Se cargaron **{len(files_otras_aseguradoras)}** archivo(s) opcionales "
+        "sin cartera de SURA. El informe incluirá únicamente la hoja **Otras aseguradoras**."
+    )
+    can_proceed_processing = True
 
 st.markdown("<br>", unsafe_allow_html=True)
 
@@ -591,17 +615,54 @@ btn_procesar = st.button(
 if btn_procesar:
     with st.spinner("Ejecutando depuración de cartera y cruzando bases de datos..."):
         try:
-            # 1. Leer DataFrames
-            df_act = read_uploaded_file(file_actual)
-            df_ant = read_uploaded_file(file_anterior) if file_anterior is not None else pd.DataFrame(columns=df_act.columns)
-            df_rec = read_uploaded_file(file_recaudos) if file_recaudos is not None else pd.DataFrame(columns=["Póliza", "Nº ident.fis.1"])
+            if file_actual is not None:
+                # 1. Leer DataFrames SURA
+                df_act = read_uploaded_file(file_actual)
+                df_ant = read_uploaded_file(file_anterior) if file_anterior is not None else pd.DataFrame(columns=df_act.columns)
+                df_rec = read_uploaded_file(file_recaudos) if file_recaudos is not None else pd.DataFrame(columns=["Póliza", "Nº ident.fis.1"])
 
-            # 2. Ejecutar Pipeline (sincroniza automáticamente la lista No Contactar desde Google Sheets)
-            resultados = pipeline.process(
-                df_cartera_actual_raw=df_act,
-                df_cartera_anterior_raw=df_ant,
-                df_recaudos_raw=df_rec,
-            )
+                # 2. Ejecutar Pipeline SURA (sincroniza automáticamente No Contactar y Asesores desde Google Sheets)
+                resultados = pipeline.process(
+                    df_cartera_actual_raw=df_act,
+                    df_cartera_anterior_raw=df_ant,
+                    df_recaudos_raw=df_rec,
+                )
+            else:
+                nc_set, fuente_nc, estado_nc = no_contactar_service.fetch_no_contactar()
+                resultados = {
+                    "dfs": {},
+                    "resumen_comerciales": pd.DataFrame(),
+                    "metrics": {
+                        "total_actual": 0,
+                        "devoluciones": 0,
+                        "prematuros_excluidos": 0,
+                        "debitos_exitosos_excluidos": 0,
+                        "debitos_fallidos": 0,
+                        "alto_impacto": 0,
+                        "base_depurada": 0,
+                        "revisar_cancelacion": 0,
+                        "total_no_contactar": 0,
+                        "total_elite_registrados": elite_manager.count(),
+                    },
+                    "no_contactar_info": {
+                        "fuente": fuente_nc,
+                        "estado": estado_nc,
+                        "total_excluidos": len(nc_set),
+                    },
+                }
+
+            # 3. Procesar Otras Aseguradoras (opcional)
+            if files_otras_aseguradoras:
+                df_otras, otras_resumen = read_and_process_otras_aseguradoras(
+                    files_otras_aseguradoras,
+                    asesores_service=asesores_service,
+                    no_contactar_service=no_contactar_service,
+                )
+                resultados["dfs"][OTRAS_ASEGURADORAS_SHEET] = df_otras
+                resultados["otras_aseguradoras_info"] = otras_resumen
+                resultados["metrics"]["otras_aseguradoras"] = len(df_otras)
+                if not df_otras.empty and "Estado_Contacto" in df_otras.columns:
+                    resultados["metrics"]["total_no_contactar"] += int((df_otras["Estado_Contacto"] == "No contactar").sum())
 
             st.session_state["resultados_cartera"] = resultados
             st.toast("¡Cartera procesada con éxito!", icon="✅")
@@ -628,83 +689,95 @@ if "resultados_cartera" in st.session_state:
     else:
         st.warning(f"⚠️ **Lista No Contactar:** {nc_info['estado']}")
 
+    has_sura = "Alto impacto" in dfs
+    has_otras = OTRAS_ASEGURADORAS_SHEET in dfs
+
     # Cuadrícula de Métricas
-    m_col1, m_col2, m_col3, m_col4, m_col5, m_col6 = st.columns(6)
+    if has_sura:
+        m_col1, m_col2, m_col3, m_col4, m_col5, m_col6 = st.columns(6)
 
-    with m_col1:
-        st.markdown(
-            f"""
-            <div class="gb-metric-card" style="border-left-color: #3B82F6;">
-                <div class="gb-metric-label">Base Depurada</div>
-                <div class="gb-metric-num" style="color: #1E40AF;">{metrics['base_depurada']:,}</div>
-                <div style="font-size:11px; color:#64748B;">Cobros regulares</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
+        with m_col1:
+            st.markdown(
+                f"""
+                <div class="gb-metric-card" style="border-left-color: #3B82F6;">
+                    <div class="gb-metric-label">Base Depurada</div>
+                    <div class="gb-metric-num" style="color: #1E40AF;">{metrics['base_depurada']:,}</div>
+                    <div style="font-size:11px; color:#64748B;">Cobros regulares</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        with m_col2:
+            st.markdown(
+                f"""
+                <div class="gb-metric-card" style="border-left-color: #EF4444;">
+                    <div class="gb-metric-label">Alto Impacto</div>
+                    <div class="gb-metric-num" style="color: #B91C1C;">{metrics['alto_impacto']:,}</div>
+                    <div style="font-size:11px; color:#64748B;">Élite / &gt;$3M / ≥45d / Mensual&gt;$1M y ≥20d</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        with m_col3:
+            st.markdown(
+                f"""
+                <div class="gb-metric-card" style="border-left-color: #F59E0B;">
+                    <div class="gb-metric-label">Débitos Fallidos</div>
+                    <div class="gb-metric-num" style="color: #D97706;">{metrics['debitos_fallidos']:,}</div>
+                    <div style="font-size:11px; color:#64748B;">Mora &gt; 16 días</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        with m_col4:
+            st.markdown(
+                f"""
+                <div class="gb-metric-card" style="border-left-color: #8B5CF6;">
+                    <div class="gb-metric-label">Devoluciones</div>
+                    <div class="gb-metric-num" style="color: #6D28D9;">{metrics['devoluciones']:,}</div>
+                    <div style="font-size:11px; color:#64748B;">Trámites a favor</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        with m_col5:
+            st.markdown(
+                f"""
+                <div class="gb-metric-card" style="border-left-color: #EC4899;">
+                    <div class="gb-metric-label">Por Cancelar</div>
+                    <div class="gb-metric-num" style="color: #BE185D;">{metrics['revisar_cancelacion']:,}</div>
+                    <div style="font-size:11px; color:#64748B;">Sin actual ni recaudo</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        with m_col6:
+            st.markdown(
+                f"""
+                <div class="gb-metric-card" style="border-left-color: #64748B;">
+                    <div class="gb-metric-label">No Contactar</div>
+                    <div class="gb-metric-num" style="color: #334155;">{metrics['total_no_contactar']:,}</div>
+                    <div style="font-size:11px; color:#64748B;">Excluidos de gestión</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        exitosos_cnt = metrics.get('debitos_exitosos_excluidos', 0)
+        st.caption(f"ℹ️ Se excluyeron **{metrics['prematuros_excluidos']}** débitos prematuros (≤ 16 días) y **{exitosos_cnt}** débitos exitosos (no fallaron), de un total de **{metrics['total_actual']}** registros iniciales.")
+
+    if has_otras:
+        df_otras_res = dfs[OTRAS_ASEGURADORAS_SHEET]
+        aseg_unicas = df_otras_res["Aseguradora"].nunique() if not df_otras_res.empty else 0
+        st.info(
+            f"🏢 **Otras aseguradoras:** Se consolidaron **{len(df_otras_res):,}** pólizas homologadas "
+            f"de **{aseg_unicas}** aseguradora(s)/entidad(es), ordenadas por días de cartera."
         )
-
-    with m_col2:
-        st.markdown(
-            f"""
-            <div class="gb-metric-card" style="border-left-color: #EF4444;">
-                <div class="gb-metric-label">Alto Impacto</div>
-                <div class="gb-metric-num" style="color: #B91C1C;">{metrics['alto_impacto']:,}</div>
-                <div style="font-size:11px; color:#64748B;">Élite / &gt;$3M / ≥45d / Mensual&gt;$1M y ≥20d</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    with m_col3:
-        st.markdown(
-            f"""
-            <div class="gb-metric-card" style="border-left-color: #F59E0B;">
-                <div class="gb-metric-label">Débitos Fallidos</div>
-                <div class="gb-metric-num" style="color: #D97706;">{metrics['debitos_fallidos']:,}</div>
-                <div style="font-size:11px; color:#64748B;">Mora &gt; 16 días</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    with m_col4:
-        st.markdown(
-            f"""
-            <div class="gb-metric-card" style="border-left-color: #8B5CF6;">
-                <div class="gb-metric-label">Devoluciones</div>
-                <div class="gb-metric-num" style="color: #6D28D9;">{metrics['devoluciones']:,}</div>
-                <div style="font-size:11px; color:#64748B;">Trámites a favor</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    with m_col5:
-        st.markdown(
-            f"""
-            <div class="gb-metric-card" style="border-left-color: #EC4899;">
-                <div class="gb-metric-label">Por Cancelar</div>
-                <div class="gb-metric-num" style="color: #BE185D;">{metrics['revisar_cancelacion']:,}</div>
-                <div style="font-size:11px; color:#64748B;">Sin actual ni recaudo</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    with m_col6:
-        st.markdown(
-            f"""
-            <div class="gb-metric-card" style="border-left-color: #64748B;">
-                <div class="gb-metric-label">No Contactar</div>
-                <div class="gb-metric-num" style="color: #334155;">{metrics['total_no_contactar']:,}</div>
-                <div style="font-size:11px; color:#64748B;">Excluidos de gestión</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    exitosos_cnt = metrics.get('debitos_exitosos_excluidos', 0)
-    st.caption(f"ℹ️ Se excluyeron **{metrics['prematuros_excluidos']}** débitos prematuros (≤ 16 días) y **{exitosos_cnt}** débitos exitosos (no fallaron), de un total de **{metrics['total_actual']}** registros iniciales.")
 
     st.markdown("<br>", unsafe_allow_html=True)
 
@@ -725,10 +798,12 @@ if "resultados_cartera" in st.session_state:
             use_container_width=True,
         )
     with col_btn_2:
+        otras_txt = ", hoja <strong>Otras aseguradoras</strong>" if has_otras else ""
+        sura_txt = "hoja <strong>Resumen Comerciales</strong>, las 5 hojas operativas" if has_sura else "los registros homologados"
         st.markdown(
-            """
+            f"""
             <div style="font-size:12px; color:#475569; padding-top:6px;">
-                Incluye hoja <strong>Resumen Comerciales</strong>, las 5 hojas operativas con filtros activos y columna <code>Asesor principal</code>, y resaltado condicional (#FFC7CE) en <code>No contactar</code>.
+                Incluye {sura_txt}{otras_txt} con filtros activos, columna <code>Asesor principal</code> y resaltado condicional (#FFC7CE) en <code>No contactar</code>.
             </div>
             """,
             unsafe_allow_html=True,
@@ -741,101 +816,134 @@ if "resultados_cartera" in st.session_state:
     # ==============================================================================
     st.markdown("### 🔍 Explorador Interactivo de Hojas")
 
-    tabs = st.tabs([
-        f"👥 Resumen Comerciales ({len(resumen_com)})",
-        f"Alto impacto ({len(dfs['Alto impacto'])})",
-        f"Base depurada ({len(dfs['Base depurada'])})",
-        f"Débitos fallidos ({len(dfs['Débitos fallidos'])})",
-        f"Devoluciones ({len(dfs['Devoluciones'])})",
-        f"Revisar cancelación ({len(dfs['Revisar cancelación'])})",
-    ])
+    tab_labels: list[str] = []
+    if has_sura:
+        tab_labels.extend([
+            f"👥 Resumen Comerciales ({len(resumen_com)})",
+            f"Alto impacto ({len(dfs['Alto impacto'])})",
+            f"Base depurada ({len(dfs['Base depurada'])})",
+            f"Débitos fallidos ({len(dfs['Débitos fallidos'])})",
+            f"Devoluciones ({len(dfs['Devoluciones'])})",
+            f"Revisar cancelación ({len(dfs['Revisar cancelación'])})",
+        ])
+    if has_otras:
+        tab_labels.append(f"🏢 Otras aseguradoras ({len(dfs[OTRAS_ASEGURADORAS_SHEET])})")
 
-    # 0. Resumen Comerciales
-    with tabs[0]:
-        st.caption("Visión consolidada de cartera por comercial con métricas clave y recomendaciones de cobro orientadas a la acción.")
-        if not resumen_com.empty:
-            st.dataframe(
-                resumen_com,
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "Comercial": st.column_config.TextColumn("Asesor / Comercial"),
-                    "Total Cartera ($)": st.column_config.NumberColumn("Total Cartera", format="$ %,.0f"),
-                    "Pólizas en Mora": st.column_config.NumberColumn("Pólizas"),
-                    "Casos Alto Impacto": st.column_config.NumberColumn("Casos Alto Impacto"),
-                    "Saldo Alto Impacto ($)": st.column_config.NumberColumn("Saldo Alto Impacto", format="$ %,.0f"),
-                    "Débitos Fallidos": st.column_config.NumberColumn("Débitos Fallidos"),
-                    "Días Mora Promedio": st.column_config.NumberColumn("Mora Promedio", format="%.1f d"),
-                    "% Cartera": st.column_config.NumberColumn("% Cartera", format="%.1f %%"),
-                    "Foco de Acción Sugerido": st.column_config.TextColumn("Foco de Acción para Cobro"),
-                },
-            )
-        else:
-            st.info("No se generó resumen de comerciales.")
+    tabs = st.tabs(tab_labels)
+    tab_idx = 0
 
-    # 1. Alto Impacto
-    with tabs[1]:
-        st.caption("Pólizas con alta prioridad comercial o riesgo financiero. Solo incluye registros con días de cartera estrictamente positivos (> 0): Clientes Élite, saldo > $3M, mora ≥ 45 días o periodicidad mensual con saldo > $1M y mora ≥ 20 días.")
-        df_ai = dfs["Alto impacto"]
-        st.dataframe(df_ai, use_container_width=True, height=350)
+    if has_sura:
+        # 0. Resumen Comerciales
+        with tabs[tab_idx]:
+            st.caption("Visión consolidada de cartera por comercial con métricas clave y recomendaciones de cobro orientadas a la acción.")
+            if not resumen_com.empty:
+                st.dataframe(
+                    resumen_com,
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "Comercial": st.column_config.TextColumn("Asesor / Comercial"),
+                        "Total Cartera ($)": st.column_config.NumberColumn("Total Cartera", format="$ %,.0f"),
+                        "Pólizas en Mora": st.column_config.NumberColumn("Pólizas"),
+                        "Casos Alto Impacto": st.column_config.NumberColumn("Casos Alto Impacto"),
+                        "Saldo Alto Impacto ($)": st.column_config.NumberColumn("Saldo Alto Impacto", format="$ %,.0f"),
+                        "Débitos Fallidos": st.column_config.NumberColumn("Débitos Fallidos"),
+                        "Días Mora Promedio": st.column_config.NumberColumn("Mora Promedio", format="%.1f d"),
+                        "% Cartera": st.column_config.NumberColumn("% Cartera", format="%.1f %%"),
+                        "Foco de Acción Sugerido": st.column_config.TextColumn("Foco de Acción para Cobro"),
+                    },
+                )
+            else:
+                st.info("No se generó resumen de comerciales.")
+        tab_idx += 1
 
-        diag = res.get("diagnostico_alto_impacto", {})
-        if diag:
-            with st.expander("🔍 Ver Auditoría de Columnas y Detección de Alto Impacto"):
-                c_d1, c_d2, c_d3 = st.columns(3)
-                with c_d1:
-                    st.markdown(f"**Periodicidad detectada:** `{diag.get('col_periodicidad', 'N/A')}`")
-                    st.caption(f"Pólizas mensuales en archivo: **{diag.get('total_mensuales', 0):,}**")
-                with c_d2:
-                    st.markdown(f"**Saldo detectado:** `{diag.get('col_saldo', 'N/A')}`")
-                    st.caption(f"Pólizas saldo > $1M: **{diag.get('total_saldo_gt_1m', 0):,}**")
-                with c_d3:
-                    st.markdown(f"**Días Cartera detectado:** `{diag.get('col_dias_cartera', 'N/A')}`")
-                    st.caption(f"Pólizas con mora > 0: **{diag.get('total_dias_gt_0', 0):,}**")
+        # 1. Alto Impacto
+        with tabs[tab_idx]:
+            st.caption("Pólizas con alta prioridad comercial o riesgo financiero. Solo incluye registros con días de cartera estrictamente positivos (> 0): Clientes Élite, saldo > $3M, mora ≥ 45 días o periodicidad mensual con saldo > $1M y mora ≥ 20 días.")
+            df_ai = dfs["Alto impacto"]
+            st.dataframe(df_ai, use_container_width=True, height=350)
 
-        if not df_ai.empty and "Mensaje_Contacto" in df_ai.columns:
-            debitos_en_ai = df_ai[df_ai["Mensaje_Contacto"].astype(str).str.strip() != ""]
-            if not debitos_en_ai.empty:
-                with st.expander(f"💬 Mensajes de Contacto para Débitos de Alto Impacto ({len(debitos_en_ai)})"):
-                    st.caption("Mensajes listos para WhatsApp de pólizas prioritarias asociadas a débito:")
-                    for i, (_, row) in enumerate(debitos_en_ai.head(10).iterrows(), start=1):
+            diag = res.get("diagnostico_alto_impacto", {})
+            if diag:
+                with st.expander("🔍 Ver Auditoría de Columnas y Detección de Alto Impacto"):
+                    c_d1, c_d2, c_d3 = st.columns(3)
+                    with c_d1:
+                        st.markdown(f"**Periodicidad detectada:** `{diag.get('col_periodicidad', 'N/A')}`")
+                        st.caption(f"Pólizas mensuales en archivo: **{diag.get('total_mensuales', 0):,}**")
+                    with c_d2:
+                        st.markdown(f"**Saldo detectado:** `{diag.get('col_saldo', 'N/A')}`")
+                        st.caption(f"Pólizas saldo > $1M: **{diag.get('total_saldo_gt_1m', 0):,}**")
+                    with c_d3:
+                        st.markdown(f"**Días Cartera detectado:** `{diag.get('col_dias_cartera', 'N/A')}`")
+                        st.caption(f"Pólizas con mora > 0: **{diag.get('total_dias_gt_0', 0):,}**")
+
+            if not df_ai.empty and "Mensaje_Contacto" in df_ai.columns:
+                debitos_en_ai = df_ai[df_ai["Mensaje_Contacto"].astype(str).str.strip() != ""]
+                if not debitos_en_ai.empty:
+                    with st.expander(f"💬 Mensajes de Contacto para Débitos de Alto Impacto ({len(debitos_en_ai)})"):
+                        st.caption("Mensajes listos para WhatsApp de pólizas prioritarias asociadas a débito:")
+                        for i, (_, row) in enumerate(debitos_en_ai.head(10).iterrows(), start=1):
+                            tomador = row.get("Nombre Tomador", "Cliente")
+                            pol = row.get("Póliza", "")
+                            msg = row.get("Mensaje_Contacto", "")
+                            motivo = row.get("Motivo_Alto_Impacto", "")
+                            st.markdown(f"**{i}. {tomador} (Póliza: {pol})** — *{motivo}*", unsafe_allow_html=True)
+                            st.text_area(label=f"Mensaje Alto Impacto #{i}", value=msg, height=75, key=f"msg_ai_txt_{i}")
+        tab_idx += 1
+
+        # 2. Base Depurada
+        with tabs[tab_idx]:
+            st.caption("Registros estándar de cobro listos para asignación y gestión habitual.")
+            st.dataframe(dfs["Base depurada"], use_container_width=True, height=350)
+        tab_idx += 1
+
+        # 3. Débitos Fallidos
+        with tabs[tab_idx]:
+            st.caption("Débitos automáticos rechazados con más de 16 días de cartera (excluye débitos exitosos). Incluye mensaje personalizado con el primer nombre.")
+            df_deb = dfs["Débitos fallidos"]
+            st.dataframe(df_deb, use_container_width=True, height=300)
+
+            if not df_deb.empty and "Mensaje_Contacto" in df_deb.columns:
+                with st.expander("💬 Visualizar y Copiar Mensajes de Contacto"):
+                    st.caption("Mensajes preformateados para envío por WhatsApp o SMS:")
+                    for i, (_, row) in enumerate(df_deb.head(10).iterrows(), start=1):
                         tomador = row.get("Nombre Tomador", "Cliente")
                         pol = row.get("Póliza", "")
                         msg = row.get("Mensaje_Contacto", "")
-                        motivo = row.get("Motivo_Alto_Impacto", "")
-                        st.markdown(f"**{i}. {tomador} (Póliza: {pol})** — *{motivo}*", unsafe_allow_html=True)
-                        st.text_area(label=f"Mensaje Alto Impacto #{i}", value=msg, height=75, key=f"msg_ai_txt_{i}")
+                        estado = row.get("Estado_Contacto", "")
 
-    # 2. Base Depurada
-    with tabs[2]:
-        st.caption("Registros estándar de cobro listos para asignación y gestión habitual.")
-        st.dataframe(dfs["Base depurada"], use_container_width=True, height=350)
+                        badge = "<span class='gb-alert-badge'>NO CONTACTAR</span>" if estado == "No contactar" else ""
+                        st.markdown(f"**{i}. {tomador} (Póliza: {pol})** {badge}", unsafe_allow_html=True)
+                        st.text_area(label=f"Mensaje #{i}", value=msg, height=75, key=f"msg_txt_{i}")
+        tab_idx += 1
 
-    # 3. Débitos Fallidos
-    with tabs[3]:
-        st.caption("Débitos automáticos rechazados con más de 16 días de cartera (excluye débitos exitosos). Incluye mensaje personalizado con el primer nombre.")
-        df_deb = dfs["Débitos fallidos"]
-        st.dataframe(df_deb, use_container_width=True, height=300)
+        # 4. Devoluciones
+        with tabs[tab_idx]:
+            st.caption("Operaciones de devolución a favor de los tomadores o asegurados.")
+            st.dataframe(dfs["Devoluciones"], use_container_width=True, height=350)
+        tab_idx += 1
 
-        if not df_deb.empty and "Mensaje_Contacto" in df_deb.columns:
-            with st.expander("💬 Visualizar y Copiar Mensajes de Contacto"):
-                st.caption("Mensajes preformateados para envío por WhatsApp o SMS:")
-                for i, (_, row) in enumerate(df_deb.head(10).iterrows(), start=1):
-                    tomador = row.get("Nombre Tomador", "Cliente")
-                    pol = row.get("Póliza", "")
-                    msg = row.get("Mensaje_Contacto", "")
-                    estado = row.get("Estado_Contacto", "")
+        # 5. Revisar Cancelación
+        with tabs[tab_idx]:
+            st.caption("Pólizas que aparecían activas en la cartera anterior, pero no figuran en la cartera actual ni en recaudos.")
+            st.dataframe(dfs["Revisar cancelación"], use_container_width=True, height=350)
+        tab_idx += 1
 
-                    badge = "<span class='gb-alert-badge'>NO CONTACTAR</span>" if estado == "No contactar" else ""
-                    st.markdown(f"**{i}. {tomador} (Póliza: {pol})** {badge}", unsafe_allow_html=True)
-                    st.text_area(label=f"Mensaje #{i}", value=msg, height=75, key=f"msg_txt_{i}")
-
-    # 4. Devoluciones
-    with tabs[4]:
-        st.caption("Operaciones de devolución a favor de los tomadores o asegurados.")
-        st.dataframe(dfs["Devoluciones"], use_container_width=True, height=350)
-
-    # 5. Revisar Cancelación
-    with tabs[5]:
-        st.caption("Pólizas que aparecían activas en la cartera anterior, pero no figuran en la cartera actual ni en recaudos.")
-        st.dataframe(dfs["Revisar cancelación"], use_container_width=True, height=350)
+    if has_otras:
+        with tabs[tab_idx]:
+            st.caption("Pólizas consolidadas de otras aseguradoras y financiadoras, homologadas y ordenadas de mayor a menor por Días Cartera.")
+            df_otras_view = dfs[OTRAS_ASEGURADORAS_SHEET]
+            st.dataframe(
+                df_otras_view,
+                use_container_width=True,
+                height=380,
+                hide_index=True,
+                column_config={
+                    "Saldo a pagar": st.column_config.NumberColumn("Saldo a pagar", format="$ %,.0f"),
+                    "Días Cartera": st.column_config.NumberColumn("Días Cartera", format="%d"),
+                },
+            )
+            otras_info = res.get("otras_aseguradoras_info", [])
+            if otras_info:
+                with st.expander("📋 Detalle de archivos procesados en Otras aseguradoras"):
+                    st.dataframe(pd.DataFrame(otras_info), use_container_width=True, hide_index=True)

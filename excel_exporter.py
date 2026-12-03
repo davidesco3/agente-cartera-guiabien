@@ -135,6 +135,30 @@ def export_cartera_to_excel(
             "border_color": "#FCA5A5",
         })
 
+        no_contactar_currency = workbook.add_format({
+            "bg_color": EXCEL_ALERT_BG,
+            "font_color": EXCEL_ALERT_FG,
+            "font_name": "Segoe UI",
+            "font_size": 10,
+            "valign": "vcenter",
+            "border": 1,
+            "border_color": "#FCA5A5",
+            "num_format": "$ #,##0",
+            "align": "right",
+        })
+
+        no_contactar_integer = workbook.add_format({
+            "bg_color": EXCEL_ALERT_BG,
+            "font_color": EXCEL_ALERT_FG,
+            "font_name": "Segoe UI",
+            "font_size": 10,
+            "valign": "vcenter",
+            "border": 1,
+            "border_color": "#FCA5A5",
+            "num_format": "#,##0",
+            "align": "right",
+        })
+
         # =====================================================================
         # 1. HOJA PRINCIPAL: RESUMEN EJECUTIVO POR COMERCIAL
         # =====================================================================
@@ -205,18 +229,27 @@ def export_cartera_to_excel(
                 continue
 
             nc_col_idx = columns.index("Estado_Contacto") if "Estado_Contacto" in columns else -1
+            is_otras_sheet = sheet_name == "Otras aseguradoras"
 
             # Escribir datos celda por celda
             for row_offset, row_tuple in enumerate(df.itertuples(index=False), start=1):
                 is_no_contactar = (nc_col_idx != -1 and str(row_tuple[nc_col_idx]).strip() == "No contactar")
-                row_style = no_contactar_format if is_no_contactar else cell_format
 
                 for col_idx, val in enumerate(row_tuple):
+                    col_name = columns[col_idx]
                     if pd.isna(val) or val is None:
-                        val_str = ""
+                        cell_val = ""
+                        style = no_contactar_format if is_no_contactar else cell_format
+                    elif is_otras_sheet and col_name == "Saldo a pagar" and isinstance(val, (int, float)):
+                        cell_val = float(val)
+                        style = no_contactar_currency if is_no_contactar else cell_currency
+                    elif is_otras_sheet and col_name == "Días Cartera" and isinstance(val, (int, float)):
+                        cell_val = int(val)
+                        style = no_contactar_integer if is_no_contactar else cell_integer
                     else:
-                        val_str = val
-                    worksheet.write(row_offset, col_idx, val_str, row_style)
+                        cell_val = val
+                        style = no_contactar_format if is_no_contactar else cell_format
+                    worksheet.write(row_offset, col_idx, cell_val, style)
 
             # Ajustar anchos de columnas automáticamente
             for col_idx, col_name in enumerate(columns):

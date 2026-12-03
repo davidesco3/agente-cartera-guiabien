@@ -65,10 +65,15 @@ def clean_policy_value(val) -> str:
     """Normaliza un número de póliza a string limpio conservando ceros a la izquierda."""
     if pd.isna(val) or val is None:
         return ""
-    s = str(val).strip()
+    s = str(val).replace("\xa0", " ").strip()
     if s.lower() in ("nan", "none", "null", "<na>"):
         return ""
+    # Eliminar comillas simples/dobles envolventes (ej. '1018000084801')
+    s = s.strip("'\" ")
     s = re.sub(r"\.0$", "", s)
+    # Eliminar comas de miles si parece un número formateado (ej. "94,597,716")
+    if re.fullmatch(r"[\d,]+", s):
+        s = s.replace(",", "")
     return s.strip()
 
 
@@ -143,7 +148,11 @@ def find_column_name(df: pd.DataFrame, target_name: str, alternatives: Optional[
     # Búsqueda por subcadena si no se halló coincidencia exacta
     for cand in all_candidates:
         clean_cand = re.sub(r"[\s\._º°]", "", cand).lower()
+        if not clean_cand:
+            continue
         for norm_col, orig_col in norm_map.items():
+            if not norm_col or str(orig_col).startswith("Unnamed:"):
+                continue
             if clean_cand in norm_col or norm_col in clean_cand:
                 return orig_col
 
@@ -163,7 +172,7 @@ def read_uploaded_file(uploaded_file) -> pd.DataFrame:
         return pd.read_excel(io.BytesIO(content_bytes), dtype=str)
 
     # Es CSV o texto plano, detectar codificación y separador
-    encodings = ["utf-8", "latin1", "cp1252", "iso-8859-1"]
+    encodings = ["utf-8-sig", "utf-8", "cp1252", "latin1", "iso-8859-1"]
     separators = [",", ";", "\t", "|"]
 
     for enc in encodings:
